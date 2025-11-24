@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>NiiVue</title>
+  <link rel="stylesheet" href="niivue.css" />
+</head>
+<body>
+<canvas id="gl" width="640" height="640"></canvas>
+<div style="margin: 10px;">
+  <button onclick="addRedDot()">在Crosshair位置添加红点</button>
+  <button onclick="toggleCrosshair()">切换Crosshair显示</button>
+  <button onclick="clearDots()">清除所有红点</button>
+  <button onclick="checkStatus()">检查状态</button>
+  <button onclick="getCurrentPosition()">获取当前十字线坐标</button>
+  <button onclick="saveToJson()">保存到json文件</button>
+</div>
+<div id="coordinates" style="margin: 10px; font-family: monospace; background: #f0f0f0; padding: 10px;">
+  十字线坐标: 等待获取...
+</div>
+
+<script type="module">
+  import { Niivue } from "./index.js";
+  import { Niimath } from "https://unpkg.com/@niivue/niimath";
+
+  // Create Niivue instance first
+  window.nv = new Niivue();
+  const niimath = new Niimath();
+
+  window.changeHistory = [];
+  window.redDots = []; // 存储红点位置
+  window.originalVolumeData = null; // 存储原始体积数据
+
+  (async () => {
+    const nvOpts = {
+      show3Dcrosshair: true,
+      backColor: [0, 0, 0, 0],
+      crosshairColor: [0, 1, 0, 1], // 绿色crosshair，与红点区分
+      crosshairWidth: 3.0,
+      dragMode: window.nv.dragModes.pan
+    };
+
+    window.nv.setDefaults(nvOpts);
+    await window.nv.attachTo("gl");
+    window.nv.setMultiplanarLayout(2);
+
+    const volumeList = [{'url':'./privacydata.nii'}];
+    await window.nv.loadVolumes(volumeList);
+
+    // 备份原始体积数据
+    const volume = window.nv.volumes[0];
+    window.originalVolumeData = new Float32Array(volume.img);
+
+    console.log('图像加载完成');
+
+    // 获取当前十字线坐标
+    window.getCurrentPosition = () => {
+      const pos = window.nv.scene.crosshairPos;
+      const coordDiv = document.getElementById('coordinates');
+
+      console.log('=== 当前十字线坐标 ===');
+      console.log('体素坐标 (Voxel):', pos);
+      console.log('X:', pos[0].toFixed(2));
+      console.log('Y:', pos[1].toFixed(2));
+      console.log('Z:', pos[2].toFixed(2));
+
+      // 更新页面显示
+      coordDiv.innerHTML = `
+              十字线坐标 (体素空间):<br>
+              X: ${pos[0].toFixed(2)}<br>
+              Y: ${pos[1].toFixed(2)}<br>
+              Z: ${pos[2].toFixed(2)}
+            `;
+
+      // 如果需要世界坐标，可以进行转换
+      if (window.nv.volumes[0]) {
+        const volume = window.nv.volumes[0];
+        const worldPos = window.nv.vox2mm(pos, volume.matRAS);
+        console.log('世界坐标 (World/mm):', worldPos);
+        console.log('World X:', worldPos[0].toFixed(2), 'mm');
+        console.log('World Y:', worldPos[1].toFixed(2), 'mm');
+        console.log('World Z:', worldPos[2].toFixed(2), 'mm');
+
+        coordDiv.innerHTML += `<br><br>
+                世界坐标 (mm):<br>
+                X: ${worldPos[0].toFixed(2)} mm<br>
+                Y: ${worldPos[1].toFixed(2)} mm<br>
+                Z: ${worldPos[2].toFixed(2)} mm
+              `;
+      }
+    };
+
+    // 添加红点功能 - 在十字线位置记录并渲染，保存到 window.redDots
+    window.addRedDot = () => {
+      try {
+        // 获取当前十字线体素坐标（复制数组以免被引用更改）
+        const pos = window.nv && window.nv.scene ? window.nv.scene.crosshairPos.slice() : null;
+        if (!pos) {
+          console.warn('无法获取 crosshairPos，未添加红点');
+          return;
+        }
+
+        const volume = (window.nv && window.nv.volumes && window.nv.volumes[0]) ? window.nv.volumes[0] : null;
+        // 尝试把体素坐标转换为世界坐标（mm），如果不可用则把体素坐标留作 voxel 字段
+        let world = null;
+        if (volume && typeof window.nv.vox2mm === 'function') {
+          const w = window.nv.vox2mm(pos, volume.matRAS);
+          world = { x: Number(w[0]), y: Number(w[1]), z: Number(w[2]) };
+        }
+
+        const dotInfo = {
+          id: window.redDots.length + 1,
+          voxel: { x: Number(pos[0]), y: Number(pos[1]), z: Number(pos[2]) },
+          world: world, // 可能为 null
+          timestamp: new Date().toISOString()
+        };
+
+        window.redDots.push(dotInfo);
+        console.log('添加红点:', dotInfo);
+        console.log('当前红点总数:', window.redDots.length);
+
+        // 标记渲染并刷新场景（你原来的渲染路径）
+        window.addDot = true;
+        window.nv.drawScene();
+      } catch (e) {
+        console.error('addRedDot 出错：', e);
+      }
+    };
+
+    // 切换crosshair显示
+    window.toggleCrosshair = () => {
+      window.nv.opts.show3Dcrosshair = !window.nv.opts.show3Dcrosshair;
+      console.log('Crosshair显示:', window.nv.opts.show3Dcrosshair);
+      window.nv.drawScene();
+    };
+
+    // 清除所有红点（同时清空保存数组）
+    window.clearDots = () => {
+      window.clearDot = true;
+      window.redDots = [];
+      console.log('已清除所有红点，redDots 长度：', window.redDots.length);
+      window.nv.drawScene();
+    };
+
+    // 检查状态
+    window.checkStatus = () => {
+      console.log('=== 当前状态 ===');
+      console.log('体积数量:', window.nv.volumes.length);
+      console.log('Crosshair显示:', window.nv.opts.show3Dcrosshair);
+      console.log('Crosshair位置:', window.nv.scene.crosshairPos);
+      console.log('红点数量:', window.redDots.length);
+      console.log('红点详情:', window.redDots);
+      console.log('当前视图模式:', window.nv.opts.multiplanarLayout);
+
+      if (window.nv.volumes[0]) {
+        const volume = window.nv.volumes[0];
+        console.log('体积维度:', volume.dims);
+        console.log('体积数据类型:', volume.img.constructor.name);
+        console.log('体积数据长度:', volume.img.length);
+      }
+    };
+
+
+
+
+    // 直接导出在页面中保存的原始 redDots 数据（不做转换，按你在第31行存储的结构输出）
+    window.saveToJson = (options = {}) => {
+      try {
+        const filename = options.filename || `red-dots-${new Date().toISOString().slice(0,19).replace(/:/g,'-')}.json`;
+        const pretty = options.pretty !== undefined ? options.pretty : true;
+
+        const raw = Array.isArray(window.redDots) ? window.redDots : [];
+
+        // 默认删除 timestamp 字段；如果希望保留，可传 { keepTimestamp: true }
+        const keepTimestamp = options.keepTimestamp === true;
+        const exportDots = raw.map(d => {
+          if (!d || typeof d !== 'object') return d;
+          const { timestamp, ...rest } = d;
+          return keepTimestamp ? { ...rest, timestamp } : rest;
+        });
+
+        const data = {
+          count: exportDots.length,
+          redDots: exportDots
+        };
+
+        const json = pretty ? JSON.stringify(data, null, 2) : JSON.stringify(data);
+
+        // 触发下载
+        const blob = new Blob([json], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+        console.log(`已导出 ${raw.length} 个 redDots 到:`, filename);
+      } catch (err) {
+        console.error('保存 redDots 到 JSON 出错：', err);
+        alert('保存 redDots 到 JSON 失败，请查看控制台错误信息。');
+      }
+    }
+
+
+
+
+    // 监听鼠标点击事件，更新crosshair位置
+    document.getElementById('gl').addEventListener('mousedown', (event) => {
+      // 获取鼠标在canvas上的坐标
+      const rect = event.target.getBoundingClientRect();
+      const x = event.clientX - rect.left;
+      const y = event.clientY - rect.top;
+
+      setTimeout(() => {
+        console.log('鼠标点击位置 (canvas):', [x, y]);
+        console.log('鼠标点击后，Crosshair位置:', window.nv.scene.crosshairPos);
+        // 自动更新坐标显示
+        window.getCurrentPosition();
+      }, 100);
+    });
+
+  })();
+</script>
+</body>
+</html>
